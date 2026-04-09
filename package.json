@@ -1,6 +1,6 @@
 {
   "name": "qwik-llms-txt",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Vite plugin for Qwik City that auto-generates llms.txt and llms-full.txt from SSG pages",
   "keywords": ["qwik", "vite-plugin", "llms-txt", "seo", "ai"],
   "license": "MIT",
