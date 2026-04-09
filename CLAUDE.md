@@ -32,6 +32,9 @@ src/
 - **Deterministic output**: pages sorted alphabetically by route path
 - **beforeExit hook**: `closeBundle` registers a `process.on('beforeExit')` handler because Qwik's SSG runs after Vite's bundle phase — `closeBundle` fires too early
 - **`generate()` export**: standalone function for programmatic/CLI usage as a post-build step
+- **Sections**: per-prefix llms.txt generation, pages filtered by route prefix
+- **Dynamic routes**: async function merges external pages (CMS, SSR) with static; static wins on conflict; failures are non-fatal
+- **Deduplication**: module-level `hasRun` flag + options fingerprint prevents re-execution; auto-resets if options change
 
 ## Conventions
 

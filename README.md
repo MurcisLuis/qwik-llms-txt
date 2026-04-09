@@ -54,6 +54,8 @@ After `bun run build`, you'll find `llms.txt` and `llms-full.txt` in your `dist/
 | `contentSelector` | `string` | `"main, article"` | CSS selector for main content |
 | `stripSelectors` | `string[]` | `["nav", "footer", ...]` | Elements to remove before extraction |
 | `verbose` | `boolean` | `false` | Log progress to console |
+| `sections` | `Record<string, SectionConfig>` | `{}` | Per-section llms.txt generation |
+| `dynamicRoutes` | `() => Promise<ParsedPage[]>` | — | Inject extra pages not in dist/ |
 
 ## Output Example
 
@@ -101,6 +103,51 @@ URL: https://example.com/blog/
 Qwik is a new kind of framework that delivers instant loading.
 ```
 
+## Sections
+
+Generate a separate `llms.txt` (and optionally `llms-full.txt`) for each section of your site:
+
+```ts
+qwikLlmsTxt({
+  origin: "https://example.com",
+  sections: {
+    "/blog/": {
+      title: "Blog",
+      description: "Latest articles",
+    },
+    "/docs/": {
+      title: "Documentation",
+      description: "Guides and API reference",
+      fullTxt: false, // skip llms-full.txt for this section
+    },
+  },
+})
+```
+
+This generates `dist/blog/llms.txt`, `dist/blog/llms-full.txt`, and `dist/docs/llms.txt` — each containing only pages within that prefix. The global `llms.txt` still includes all pages.
+
+## Dynamic Routes
+
+Inject pages that aren't pre-rendered in `dist/` (SSR routes, CMS content, etc.):
+
+```ts
+qwikLlmsTxt({
+  origin: "https://example.com",
+  dynamicRoutes: async () => {
+    const res = await fetch("https://api.example.com/posts");
+    const posts = await res.json();
+    return posts.map(post => ({
+      path: `/blog/${post.slug}/`,
+      title: post.title,
+      description: post.excerpt,
+      content: post.content, // plain text or markdown
+    }));
+  },
+})
+```
+
+Dynamic pages are merged with static pages. If a route exists in both, the static version wins. If `dynamicRoutes` throws, the build continues with static pages only.
+
 ## How It Works
 
 1. During Vite's `closeBundle`, registers a `process.on('beforeExit')` hook
@@ -123,6 +170,10 @@ await generate({
   outDir: "dist",
 });
 ```
+
+## Deduplication
+
+The plugin automatically prevents multiple executions per build. Qwik's build process can trigger the `beforeExit` hook more than once — the plugin detects this and only runs generation once. If options change (e.g. in watch mode), it re-runs automatically.
 
 ## License
 

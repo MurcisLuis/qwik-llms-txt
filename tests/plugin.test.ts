@@ -2,7 +2,7 @@ import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { existsSync } from "node:fs";
 import { readFile, rm, cp, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { generate, qwikLlmsTxt } from "../src/index.js";
+import { generate, qwikLlmsTxt, resetDedup } from "../src/index.js";
 import type { QwikLlmsTxtOptions } from "../src/index.js";
 
 const FIXTURES_DIR = join(import.meta.dir, "fixtures", "dist");
@@ -10,6 +10,7 @@ const TEMP_DIR = join(import.meta.dir, ".temp-dist");
 
 describe("generate()", () => {
   beforeEach(async () => {
+    resetDedup();
     await cp(FIXTURES_DIR, TEMP_DIR, { recursive: true });
   });
 
@@ -65,7 +66,7 @@ describe("generate()", () => {
     await generate({
       origin: "https://example.com",
       outDir: TEMP_DIR,
-      exclude: ["/blog/"],
+      exclude: ["/blog/**"],
     });
 
     const content = await readFile(join(TEMP_DIR, "llms.txt"), "utf-8");

@@ -1,5 +1,14 @@
 import type { Plugin } from "vite";
 
+export interface SectionConfig {
+  /** Section title */
+  title: string;
+  /** Section description — defaults to description of the first page in the section */
+  description?: string;
+  /** Whether to generate llms-full.txt for this section (default: true) */
+  fullTxt?: boolean;
+}
+
 export interface QwikLlmsTxtOptions {
   /** Base URL of the site (e.g. "https://example.com") */
   origin: string;
@@ -21,6 +30,10 @@ export interface QwikLlmsTxtOptions {
   stripSelectors?: string[];
   /** Log progress with [qwik-llms-txt] prefix (default: false) */
   verbose?: boolean;
+  /** Per-section llms.txt generation — key is the route prefix (e.g. "/blog/") */
+  sections?: Record<string, SectionConfig>;
+  /** Async function that returns extra pages not present in dist/ (SSR, CMS, etc.) */
+  dynamicRoutes?: () => Promise<ParsedPage[]>;
 }
 
 export interface ResolvedOptions {
@@ -34,6 +47,8 @@ export interface ResolvedOptions {
   contentSelector: string;
   stripSelectors: string[];
   verbose: boolean;
+  sections: Record<string, SectionConfig>;
+  dynamicRoutes: (() => Promise<ParsedPage[]>) | undefined;
 }
 
 export interface ParsedPage {

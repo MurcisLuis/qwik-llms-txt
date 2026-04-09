@@ -6,6 +6,10 @@ import { extractFromHtml, filePathToRoute } from "./html-parser.js";
 import { htmlToMarkdown } from "./markdown.js";
 import { generateLlmsTxt, generateLlmsFullTxt } from "./generator.js";
 
+/** Deduplication flag — prevents multiple executions per build */
+let hasRun = false;
+let lastOptionsJson = "";
+
 export function resolveOptions(options: QwikLlmsTxtOptions): ResolvedOptions {
   return {
     origin: options.origin,
@@ -27,6 +31,8 @@ export function resolveOptions(options: QwikLlmsTxtOptions): ResolvedOptions {
       "[aria-hidden='true']",
     ],
     verbose: options.verbose ?? false,
+    sections: options.sections ?? {},
+    dynamicRoutes: options.dynamicRoutes,
   };
 }
 
@@ -58,7 +64,6 @@ function matchPattern(route: string, pattern: string): boolean {
   if (pattern === "/**") return true;
   if (pattern === route) return true;
 
-  // Convert glob to regex
   const regexStr = pattern
     .replace(/\*\*/g, "<<GLOBSTAR>>")
     .replace(/\*/g, "[^/]*")
@@ -91,17 +96,42 @@ function log(opts: ResolvedOptions, message: string): void {
 }
 
 /**
+ * Serialize options to a stable string for dedup comparison.
+ * Excludes functions since they can't be meaningfully compared.
+ */
+function optionsFingerprint(options: QwikLlmsTxtOptions): string {
+  const { dynamicRoutes: _, ...rest } = options;
+  return JSON.stringify(rest);
+}
+
+/**
+ * Reset deduplication state. Exported for testing only.
+ */
+export function resetDedup(): void {
+  hasRun = false;
+  lastOptionsJson = "";
+}
+
+/**
  * Core generation logic — scans HTML files and produces llms.txt + llms-full.txt.
  * Exported for programmatic/CLI usage (e.g. as a post-build step).
  */
 export async function generate(options: QwikLlmsTxtOptions): Promise<void> {
+  // Deduplication: skip if already run with same options
+  const fingerprint = optionsFingerprint(options);
+  if (hasRun && fingerprint === lastOptionsJson) {
+    return;
+  }
+  hasRun = true;
+  lastOptionsJson = fingerprint;
+
   const opts = resolveOptions(options);
 
   log(opts, "Scanning for HTML files...");
 
   const htmlFiles = await findHtmlFiles(opts.outDir);
 
-  if (htmlFiles.length === 0) {
+  if (htmlFiles.length === 0 && !opts.dynamicRoutes) {
     log(opts, "No HTML files found, skipping generation.");
     return;
   }
@@ -126,6 +156,8 @@ export async function generate(options: QwikLlmsTxtOptions): Promise<void> {
     }
   }
 
+  // Parse static pages from HTML files
+  const staticPaths = new Set<string>();
   const pages: ParsedPage[] = [];
 
   for (const filePath of htmlFiles) {
@@ -153,14 +185,43 @@ export async function generate(options: QwikLlmsTxtOptions): Promise<void> {
       description: extracted.description,
       content,
     });
+    staticPaths.add(route);
 
     log(opts, `Parsed: ${route} — "${extracted.title}"`);
+  }
+
+  // Merge dynamic routes (static pages take priority)
+  if (opts.dynamicRoutes) {
+    try {
+      const dynamicPages = await opts.dynamicRoutes();
+      for (const page of dynamicPages) {
+        if (staticPaths.has(page.path)) {
+          log(opts, `Dynamic route skipped (static exists): ${page.path}`);
+          continue;
+        }
+        if (!shouldInclude(page.path, opts.include, opts.exclude)) {
+          log(opts, `Dynamic route excluded: ${page.path}`);
+          continue;
+        }
+        pages.push(page);
+        log(opts, `Dynamic route added: ${page.path} — "${page.title}"`);
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[qwik-llms-txt] dynamicRoutes failed, continuing with static pages only: ${message}`);
+    }
+  }
+
+  if (pages.length === 0) {
+    log(opts, "No pages found, skipping generation.");
+    return;
   }
 
   pages.sort((a, b) => a.path.localeCompare(b.path));
 
   log(opts, `Generating llms.txt with ${pages.length} pages...`);
 
+  // Generate global llms.txt and llms-full.txt
   const llmsTxt = generateLlmsTxt(siteTitle, siteDescription, opts.origin, pages);
   const llmsFullTxt = generateLlmsFullTxt(siteTitle, siteDescription, opts.origin, pages);
 
@@ -174,6 +235,46 @@ export async function generate(options: QwikLlmsTxtOptions): Promise<void> {
     await mkdir(wellKnownDir, { recursive: true });
     await writeFile(join(wellKnownDir, "llms.txt"), llmsTxt, "utf-8");
     log(opts, "Generated .well-known/llms.txt");
+  }
+
+  // Generate per-section files
+  for (const [prefix, sectionConfig] of Object.entries(opts.sections)) {
+    const sectionPages = pages.filter((p) => p.path.startsWith(prefix));
+
+    if (sectionPages.length === 0) {
+      log(opts, `Section ${prefix}: no pages found, skipping.`);
+      continue;
+    }
+
+    const sectionTitle = sectionConfig.title;
+    const sectionDescription =
+      sectionConfig.description ?? sectionPages[0].description ?? "";
+    const generateFull = sectionConfig.fullTxt !== false;
+
+    // Derive output directory from prefix: "/blog/" → "blog"
+    const sectionDir = prefix.replace(/^\//, "").replace(/\/$/, "");
+    const sectionOutDir = join(opts.outDir, sectionDir);
+    await mkdir(sectionOutDir, { recursive: true });
+
+    const sectionLlmsTxt = generateLlmsTxt(
+      sectionTitle,
+      sectionDescription,
+      opts.origin,
+      sectionPages,
+    );
+    await writeFile(join(sectionOutDir, "llms.txt"), sectionLlmsTxt, "utf-8");
+    log(opts, `Generated ${sectionDir}/llms.txt (${sectionPages.length} pages)`);
+
+    if (generateFull) {
+      const sectionLlmsFullTxt = generateLlmsFullTxt(
+        sectionTitle,
+        sectionDescription,
+        opts.origin,
+        sectionPages,
+      );
+      await writeFile(join(sectionOutDir, "llms-full.txt"), sectionLlmsFullTxt, "utf-8");
+      log(opts, `Generated ${sectionDir}/llms-full.txt`);
+    }
   }
 
   log(opts, "Done.");
