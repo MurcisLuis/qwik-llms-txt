@@ -1,12 +1,12 @@
 import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
-import { join, relative, dirname } from "node:path";
+import { join, relative } from "node:path";
 import type { Plugin } from "vite";
 import type { QwikLlmsTxtOptions, ResolvedOptions, ParsedPage } from "./types.js";
 import { extractFromHtml, filePathToRoute } from "./html-parser.js";
 import { htmlToMarkdown } from "./markdown.js";
 import { generateLlmsTxt, generateLlmsFullTxt } from "./generator.js";
 
-function resolveOptions(options: QwikLlmsTxtOptions): ResolvedOptions {
+export function resolveOptions(options: QwikLlmsTxtOptions): ResolvedOptions {
   return {
     origin: options.origin,
     title: options.title,
@@ -73,12 +73,10 @@ function shouldInclude(
   include: string[],
   exclude: string[],
 ): boolean {
-  // Check excludes first
   for (const pattern of exclude) {
     if (matchPattern(route, pattern)) return false;
   }
 
-  // Check includes
   for (const pattern of include) {
     if (matchPattern(route, pattern)) return true;
   }
@@ -92,97 +90,127 @@ function log(opts: ResolvedOptions, message: string): void {
   }
 }
 
-export function createPlugin(options: QwikLlmsTxtOptions): Plugin {
+/**
+ * Core generation logic — scans HTML files and produces llms.txt + llms-full.txt.
+ * Exported for programmatic/CLI usage (e.g. as a post-build step).
+ */
+export async function generate(options: QwikLlmsTxtOptions): Promise<void> {
   const opts = resolveOptions(options);
+
+  log(opts, "Scanning for HTML files...");
+
+  const htmlFiles = await findHtmlFiles(opts.outDir);
+
+  if (htmlFiles.length === 0) {
+    log(opts, "No HTML files found, skipping generation.");
+    return;
+  }
+
+  log(opts, `Found ${htmlFiles.length} HTML files.`);
+
+  let siteTitle = opts.title ?? "";
+  let siteDescription = opts.description ?? "";
+
+  if (!siteTitle || !siteDescription) {
+    const indexPath = join(opts.outDir, "index.html");
+    const indexFile = htmlFiles.find(
+      (f) => f.replace(/\\/g, "/") === indexPath.replace(/\\/g, "/"),
+    );
+    if (indexFile) {
+      const indexHtml = await readFile(indexFile, "utf-8");
+      const extracted = extractFromHtml(indexHtml, opts.contentSelector, opts.stripSelectors);
+      if (!siteTitle) siteTitle = extracted.title || "Untitled Site";
+      if (!siteDescription) siteDescription = extracted.description || "";
+    } else {
+      if (!siteTitle) siteTitle = "Untitled Site";
+    }
+  }
+
+  const pages: ParsedPage[] = [];
+
+  for (const filePath of htmlFiles) {
+    const relativePath = relative(opts.outDir, filePath);
+    const route = filePathToRoute(relativePath);
+
+    if (!shouldInclude(route, opts.include, opts.exclude)) {
+      log(opts, `Excluded: ${route}`);
+      continue;
+    }
+
+    const html = await readFile(filePath, "utf-8");
+    const extracted = extractFromHtml(html, opts.contentSelector, opts.stripSelectors);
+
+    if (!extracted.title) {
+      log(opts, `Skipping ${route}: no title found.`);
+      continue;
+    }
+
+    const content = htmlToMarkdown(extracted.contentHtml);
+
+    pages.push({
+      path: route,
+      title: extracted.title,
+      description: extracted.description,
+      content,
+    });
+
+    log(opts, `Parsed: ${route} — "${extracted.title}"`);
+  }
+
+  pages.sort((a, b) => a.path.localeCompare(b.path));
+
+  log(opts, `Generating llms.txt with ${pages.length} pages...`);
+
+  const llmsTxt = generateLlmsTxt(siteTitle, siteDescription, opts.origin, pages);
+  const llmsFullTxt = generateLlmsFullTxt(siteTitle, siteDescription, opts.origin, pages);
+
+  await writeFile(join(opts.outDir, "llms.txt"), llmsTxt, "utf-8");
+  await writeFile(join(opts.outDir, "llms-full.txt"), llmsFullTxt, "utf-8");
+
+  log(opts, "Generated llms.txt and llms-full.txt");
+
+  if (opts.wellKnown) {
+    const wellKnownDir = join(opts.outDir, ".well-known");
+    await mkdir(wellKnownDir, { recursive: true });
+    await writeFile(join(wellKnownDir, "llms.txt"), llmsTxt, "utf-8");
+    log(opts, "Generated .well-known/llms.txt");
+  }
+
+  log(opts, "Done.");
+}
+
+/**
+ * Vite plugin that generates llms.txt after Qwik City SSG completes.
+ *
+ * Uses process.on('beforeExit') because Qwik's SSG runs AFTER Vite's
+ * closeBundle hook. The build lifecycle is:
+ *
+ *   1. Vite bundle (client) → closeBundle fires
+ *   2. Vite bundle (server) → closeBundle fires
+ *   3. Qwik SSG generates pages into dist/
+ *   4. Process exits → beforeExit fires ← plugin runs HERE
+ *
+ * This ensures all SSG-generated HTML files exist when we scan dist/.
+ */
+export function createPlugin(options: QwikLlmsTxtOptions): Plugin {
+  let registered = false;
 
   return {
     name: "qwik-llms-txt",
     apply: "build",
 
-    async closeBundle() {
-      log(opts, "Scanning for HTML files...");
+    closeBundle() {
+      if (registered) return;
+      registered = true;
 
-      const htmlFiles = await findHtmlFiles(opts.outDir);
+      const opts = resolveOptions(options);
+      log(opts, "Registered beforeExit hook (waiting for SSG to complete).");
 
-      if (htmlFiles.length === 0) {
-        log(opts, "No HTML files found, skipping generation.");
-        return;
-      }
-
-      log(opts, `Found ${htmlFiles.length} HTML files.`);
-
-      // Extract site-level metadata from index.html if not provided
-      let siteTitle = opts.title ?? "";
-      let siteDescription = opts.description ?? "";
-
-      if (!siteTitle || !siteDescription) {
-        const indexPath = join(opts.outDir, "index.html");
-        const indexFile = htmlFiles.find(
-          (f) => f.replace(/\\/g, "/") === indexPath.replace(/\\/g, "/"),
-        );
-        if (indexFile) {
-          const indexHtml = await readFile(indexFile, "utf-8");
-          const extracted = extractFromHtml(indexHtml, opts.contentSelector, opts.stripSelectors);
-          if (!siteTitle) siteTitle = extracted.title || "Untitled Site";
-          if (!siteDescription) siteDescription = extracted.description || "";
-        } else {
-          if (!siteTitle) siteTitle = "Untitled Site";
-        }
-      }
-
-      // Parse all pages
-      const pages: ParsedPage[] = [];
-
-      for (const filePath of htmlFiles) {
-        const relativePath = relative(opts.outDir, filePath);
-        const route = filePathToRoute(relativePath);
-
-        if (!shouldInclude(route, opts.include, opts.exclude)) {
-          log(opts, `Excluded: ${route}`);
-          continue;
-        }
-
-        const html = await readFile(filePath, "utf-8");
-        const extracted = extractFromHtml(html, opts.contentSelector, opts.stripSelectors);
-
-        if (!extracted.title) {
-          log(opts, `Skipping ${route}: no title found.`);
-          continue;
-        }
-
-        const content = htmlToMarkdown(extracted.contentHtml);
-
-        pages.push({
-          path: route,
-          title: extracted.title,
-          description: extracted.description,
-          content,
+      process.on("beforeExit", () => {
+        generate(options).catch((err: unknown) => {
+          console.error("[qwik-llms-txt] Error generating llms.txt:", err);
         });
-
-        log(opts, `Parsed: ${route} — "${extracted.title}"`);
-      }
-
-      // Sort pages alphabetically by path for deterministic output
-      pages.sort((a, b) => a.path.localeCompare(b.path));
-
-      log(opts, `Generating llms.txt with ${pages.length} pages...`);
-
-      const llmsTxt = generateLlmsTxt(siteTitle, siteDescription, opts.origin, pages);
-      const llmsFullTxt = generateLlmsFullTxt(siteTitle, siteDescription, opts.origin, pages);
-
-      await writeFile(join(opts.outDir, "llms.txt"), llmsTxt, "utf-8");
-      await writeFile(join(opts.outDir, "llms-full.txt"), llmsFullTxt, "utf-8");
-
-      log(opts, "Generated llms.txt and llms-full.txt");
-
-      if (opts.wellKnown) {
-        const wellKnownDir = join(opts.outDir, ".well-known");
-        await mkdir(wellKnownDir, { recursive: true });
-        await writeFile(join(wellKnownDir, "llms.txt"), llmsTxt, "utf-8");
-        log(opts, "Generated .well-known/llms.txt");
-      }
-
-      log(opts, "Done.");
+      });
     },
   };
 }

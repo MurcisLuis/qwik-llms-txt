@@ -103,11 +103,26 @@ Qwik is a new kind of framework that delivers instant loading.
 
 ## How It Works
 
-1. Hooks into Vite's `closeBundle` after SSG completes
-2. Scans `dist/` for all `.html` files
-3. Parses each page to extract title, description, and content
-4. Converts content HTML to clean Markdown (strips nav, footer, scripts, etc.)
-5. Writes `llms.txt` (index) and `llms-full.txt` (full content)
+1. During Vite's `closeBundle`, registers a `process.on('beforeExit')` hook
+2. Qwik's SSG runs after Vite's bundle phase, writing HTML files to `dist/`
+3. When the process is about to exit, the hook fires — all SSG pages exist
+4. Scans `dist/` for all `.html` files
+5. Parses each page to extract title, description, and content
+6. Converts content HTML to clean Markdown (strips nav, footer, scripts, etc.)
+7. Writes `llms.txt` (index) and `llms-full.txt` (full content)
+
+### Programmatic Usage
+
+You can also use `generate()` directly as a post-build step:
+
+```ts
+import { generate } from "qwik-llms-txt";
+
+await generate({
+  origin: "https://example.com",
+  outDir: "dist",
+});
+```
 
 ## License
 

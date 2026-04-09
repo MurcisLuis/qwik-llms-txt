@@ -12,12 +12,12 @@ bun run lint    # Type-check without emitting
 
 ## Architecture
 
-Pure Vite plugin — no Qwik dependency. Hooks into `closeBundle` after SSG completes.
+Pure Vite plugin — no Qwik dependency. Registers a `process.on('beforeExit')` hook during `closeBundle` to run AFTER Qwik's SSG step completes (SSG runs after Vite's bundle phase).
 
 ```
 src/
 ├── index.ts          — Public exports
-├── plugin.ts         — Vite plugin (closeBundle hook, file discovery, orchestration)
+├── plugin.ts         — Vite plugin (beforeExit hook via closeBundle) + generate()
 ├── html-parser.ts    — HTML parsing with node-html-parser (title, description, content extraction)
 ├── markdown.ts       — HTML-to-Markdown conversion via turndown
 ├── generator.ts      — llms.txt and llms-full.txt content generation
@@ -30,7 +30,8 @@ src/
 - **turndown** for HTML→Markdown: battle-tested, extensible via rules
 - **No Qwik dependency**: reads plain HTML files from `dist/`, works with any SSG adapter
 - **Deterministic output**: pages sorted alphabetically by route path
-- **closeBundle hook**: runs after all other plugins finish writing to `dist/`
+- **beforeExit hook**: `closeBundle` registers a `process.on('beforeExit')` handler because Qwik's SSG runs after Vite's bundle phase — `closeBundle` fires too early
+- **`generate()` export**: standalone function for programmatic/CLI usage as a post-build step
 
 ## Conventions
 
